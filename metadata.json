@@ -1,0 +1,6 @@
+{
+  "name": "AQTS Domain & MCP Console",
+  "description": "Live domain, server, DuckDNS, OAuth 2.1, and MCP control console for alprojects.duckdns.org.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
