@@ -965,4 +965,65 @@ async function startServer() {
         return;
       }
 
-      const commitRes = await githubApi(
+      const commitRes = await githubApi(token,
+        `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/commits`,
+        {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({
+            message: commitMessage,
+            tree: newTreeSha,
+            parents: [parentSha],
+          }),
+        },
+      );
+      const commitSha = (commitRes.json as {sha?: string} | null)?.sha;
+      if (!commitRes.ok || !commitSha) {
+        res.status(commitRes.status || 500).json({error: 'Failed to create GitHub commit.'});
+        return;
+      }
+
+      const updateRef = await githubApi(
+        token,
+        `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/refs/heads/${encodeURIComponent(branch)}`,
+        {
+          method: 'PATCH',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({sha: commitSha, force: false}),
+        },
+      );
+      if (!updateRef.ok) {
+        res.status(updateRef.status).json({error: 'Commit was created but the target branch could not be advanced.'});
+        return;
+      }
+
+      res.json({
+        success: true,
+        repository: repoFullName,
+        branch,
+        commitSha,
+        commitUrl: `https://github.com/${repoFullName}/commit/${commitSha}`,
+        filesSynced: treeEntries.length,
+        files: treeEntries.map((entry) => entry.path),
+      });
+    } catch (error) {
+      console.error('GitHub repository sync failed:', error);
+      res.status(500).json({
+        error: error instanceof Error ? error.message : 'GitHub repository sync failed.',
+      });
+    }
+  });
+
+  const server = app.listen(PORT, '0.0.0.0', () => {
+    console.log(`AQTS Control Console server listening on port ${PORT}`);
+  });
+  server.on('error', (error) => {
+    console.error('AQTS Control Console server failed to start:', error);
+    process.exitCode = 1;
+  });
+}
+
+void startServer().catch((error) => {
+  console.error('AQTS Control Console startup failed:', error);
+  process.exitCode = 1;
+});
