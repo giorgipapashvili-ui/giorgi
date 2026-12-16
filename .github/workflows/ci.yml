@@ -29,7 +29,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
-          cache: npm
 
       # The repository currently has no committed package-lock.json.
       # Install without lifecycle scripts; add a reviewed lockfile before
