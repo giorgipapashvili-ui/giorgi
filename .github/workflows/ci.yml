@@ -30,11 +30,10 @@ jobs:
         with:
           node-version: "22"
 
-      # The repository currently has no committed package-lock.json.
-      # Install without lifecycle scripts; add a reviewed lockfile before
-      # treating this as a reproducible release pipeline.
+      # No committed package-lock.json exists yet. This CI validates the
+      # current semver dependency graph but is not a reproducible release build.
       - name: Install dependencies
-        run: npm install --ignore-scripts --no-audit --no-fund
+        run: npm install --no-audit --no-fund
 
       - name: TypeScript validation
         run: npm run lint
