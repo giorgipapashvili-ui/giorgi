@@ -764,6 +764,213 @@ async function startServer() {
     res.json({ok: true});
   });
 
+  app.get('/api/hub/status', (_req, res) => {
+    res.json({
+      appUrl: resolveAppOrigin(_req),
+      providers: listProvidersPublic(),
+    });
+  });
+
+  app.post('/api/hub/providers/update', (req, res) => {
+    if (!isAllowedRequestOrigin(req.headers.origin)) {
+      res.status(403).json({error: 'Forbidden origin'});
+      return;
+    }
+    const id = req.body?.id;
+    if (
+      typeof id !== 'string' ||
+      !['gemini', 'groq', 'openrouter', 'mistral', 'github', 'cerebras', 'sambanova', 'pollinations'].includes(id)
+    ) {
+      res.status(400).json({error: 'Unknown AI provider.'});
+      return;
+    }
+    try {
+      const providers = updateProviderConfig(id as ProviderId, {
+        enabled: typeof req.body?.enabled === 'boolean' ? req.body.enabled : undefined,
+        priority: typeof req.body?.priority === 'number' ? req.body.priority : undefined,
+        defaultModel: typeof req.body?.defaultModel === 'string' ? req.body.defaultModel : undefined,
+      });
+      res.json({providers});
+    } catch (error) {
+      res.status(400).json({error: error instanceof Error ? error.message : 'Provider update failed.'});
+    }
+  });
+
+  app.get('/api/hub/diagnostics', async (req, res) => {
+    const session = getSessionFromReq(req);
+    const providerStatus = listProvidersPublic();
+    res.json({
+      checkedAt: new Date().toISOString(),
+      hubUrl: resolveAppOrigin(req),
+      checks: [
+        {
+          id: 'ai-providers',
+          label: 'AI providers',
+          ok: providerStatus.some((provider) => provider.enabled && provider.configured),
+          detail: `${providerStatus.filter((provider) => provider.enabled && provider.configured).length}/${providerStatus.length} ready`,
+        },
+        {
+          id: 'github-session',
+          label: 'GitHub session',
+          ok: Boolean(getGitHubToken(req)),
+          detail: getGitHubToken(req) ? 'connected' : 'not connected',
+        },
+        {
+          id: 'google-session',
+          label: 'Google/MCP session',
+          ok: Boolean(session),
+          detail: session ? 'connected' : 'not connected',
+        },
+      ],
+    });
+  });
+
+  app.post('/api/hub/chat', async (req, res) => {
+    if (!isAllowedRequestOrigin(req.headers.origin)) {
+      res.status(403).json({error: 'Forbidden origin'});
+      return;
+    }
+    const messages = Array.isArray(req.body?.messages)
+      ? (req.body.messages as unknown[])
+          .filter(
+            (message): message is {role: 'system' | 'user' | 'assistant'; content: string} =>
+              typeof message === 'object' &&
+              message !== null &&
+              typeof (message as {role?: unknown}).role === 'string' &&
+              ['system', 'user', 'assistant'].includes((message as {role: string}).role) &&
+              typeof (message as {content?: unknown}).content === 'string',
+          )
+          .map((message) => ({role: message.role, content: message.content.slice(0, 16_000)}))
+          .slice(-12)
+      : [];
+    if (!messages.length) {
+      res.status(400).json({error: 'At least one chat message is required.'});
+      return;
+    }
+
+    const lastMessage = [...messages].reverse().find((message) => message.role === 'user');
+    const prompt = lastMessage?.content.trim() || '';
+    const t0 = performance.now();
+
+    if (prompt.toLowerCase().startsWith('/github')) {
+      const token = getGitHubToken(req);
+      if (!token) {
+        res.status(401).json({error: 'GitHub sign-in required. Open GitHub and connect your account first.'});
+        return;
+      }
+      const [command, ...args] = prompt.trim().split(/\s+/);
+      const subcommand = args[0]?.toLowerCase();
+      const rest = args.slice(1).join(' ').trim();
+
+      try {
+        if (!subcommand || subcommand === 'help') {
+          res.json({
+            providerName: 'GitHub Channel',
+            model: 'github-command',
+            content: [
+              'ხელმისაწვდომი GitHub ბრძანებები:',
+              '/github repos',
+              '/github create <repository-name>',
+              '/github status',
+            ].join('\n'),
+            latencyMs: Math.round(performance.now() - t0),
+          });
+          return;
+        }
+
+        if (subcommand === 'repos') {
+          const ghRes = await githubApi(token, '/user/repos?sort=updated&per_page=20');
+          if (!ghRes.ok) {
+            res.status(ghRes.status).json({error: 'Failed to load GitHub repositories.'});
+            return;
+          }
+          const repos = Array.isArray(ghRes.json)
+            ? (ghRes.json as {full_name?: string; private?: boolean}[])
+                .slice(0, 20)
+                .map((repo) => `- ${repo.full_name}${repo.private ? ' (private)' : ''}`)
+            : [];
+          res.json({
+            providerName: 'GitHub Channel',
+            model: 'github-command',
+            content: repos.length ? repos.join('\n') : 'რეპოზიტორიები ვერ მოიძებნა.',
+            latencyMs: Math.round(performance.now() - t0),
+          });
+          return;
+        }
+
+        if (subcommand === 'create') {
+          if (!/^[a-zA-Z0-9._-]{1,100}$/.test(rest)) {
+            res.status(400).json({error: 'Usage: /github create <repository-name>'});
+            return;
+          }
+          const ghRes = await githubApi(token, '/user/repos', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({
+              name: rest,
+              private: true,
+              auto_init: true,
+              description: 'Created from AQTS Unified AI Control Channel',
+            }),
+          });
+          if (!ghRes.ok) {
+            const msg = (ghRes.json as {message?: string} | null)?.message || 'Failed to create repository.';
+            res.status(ghRes.status).json({error: msg});
+            return;
+          }
+          const repo = ghRes.json as {full_name?: string; html_url?: string};
+          res.json({
+            providerName: 'GitHub Channel',
+            model: 'github-command',
+            content: `Repository created: ${repo.full_name || rest}\n${repo.html_url || ''}`,
+            latencyMs: Math.round(performance.now() - t0),
+          });
+          return;
+        }
+
+        if (subcommand === 'status') {
+          const ghRes = await githubApi(token, '/user');
+          if (!ghRes.ok) {
+            res.status(ghRes.status).json({error: 'Failed to read GitHub status.'});
+            return;
+          }
+          const user = ghRes.json as {login?: string};
+          res.json({
+            providerName: 'GitHub Channel',
+            model: 'github-command',
+            content: `GitHub connected as @${user.login || 'unknown'}.`,
+            latencyMs: Math.round(performance.now() - t0),
+          });
+          return;
+        }
+
+        res.status(400).json({error: 'Unknown GitHub command. Type /github help.'});
+      } catch (error) {
+        res.status(500).json({error: error instanceof Error ? error.message : 'GitHub command failed.'});
+      }
+      return;
+    }
+
+    try {
+      const requestedModel =
+        typeof req.body?.model === 'string' ? req.body.model.trim().slice(0, 120) : 'cascade/auto';
+      const result = await runCascadingChat({requestedModel, messages: messages as ChatMessage[]});
+      res.json({
+        providerName: result.providerName,
+        model: result.model,
+        content: result.content,
+        latencyMs: result.latencyMs,
+        attempts: result.attempts,
+      });
+    } catch (error) {
+      const err = error as Error & {attempts?: unknown};
+      res.status(502).json({
+        error: err.message || 'AI request failed.',
+        attempts: err.attempts,
+      });
+    }
+  });
+
   app.get('/api/github/repos', async (req, res) => {
     const token = getGitHubToken(req);
     if (!token) {
@@ -965,4 +1172,65 @@ async function startServer() {
         return;
       }
 
-      const commitRes = await githubApi(
+      const commitRes = await githubApi(token,
+        `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/commits`,
+        {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({
+            message: commitMessage,
+            tree: newTreeSha,
+            parents: [parentSha],
+          }),
+        },
+      );
+      const commitSha = (commitRes.json as {sha?: string} | null)?.sha;
+      if (!commitRes.ok || !commitSha) {
+        res.status(commitRes.status || 500).json({error: 'Failed to create GitHub commit.'});
+        return;
+      }
+
+      const updateRef = await githubApi(
+        token,
+        `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/refs/heads/${encodeURIComponent(branch)}`,
+        {
+          method: 'PATCH',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({sha: commitSha, force: false}),
+        },
+      );
+      if (!updateRef.ok) {
+        res.status(updateRef.status).json({error: 'Commit was created but the target branch could not be advanced.'});
+        return;
+      }
+
+      res.json({
+        success: true,
+        repository: repoFullName,
+        branch,
+        commitSha,
+        commitUrl: `https://github.com/${repoFullName}/commit/${commitSha}`,
+        filesSynced: treeEntries.length,
+        files: treeEntries.map((entry) => entry.path),
+      });
+    } catch (error) {
+      console.error('GitHub repository sync failed:', error);
+      res.status(500).json({
+        error: error instanceof Error ? error.message : 'GitHub repository sync failed.',
+      });
+    }
+  });
+
+  const server = app.listen(PORT, '0.0.0.0', () => {
+    console.log(`AQTS Control Console server listening on port ${PORT}`);
+  });
+  server.on('error', (error) => {
+    console.error('AQTS Control Console server failed to start:', error);
+    process.exitCode = 1;
+  });
+}
+
+void startServer().catch((error) => {
+  console.error('AQTS Control Console startup failed:', error);
+  process.exitCode = 1;
+});

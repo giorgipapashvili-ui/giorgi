@@ -349,7 +349,7 @@ curl -s "${llmsUrl}"`,
             type="text"
             value={chatPrompt}
             onChange={(e) => setChatPrompt(e.target.value)}
-            placeholder="დაწერეთ კითხვა ან დავალება დომეინზე და პროექტზე..."
+            placeholder="დაწერეთ კითხვა ან GitHub ბრძანება: /github repos"
             className="flex-1 min-w-[240px] px-3 py-2 text-sm bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-slate-900"
           />
           <select
